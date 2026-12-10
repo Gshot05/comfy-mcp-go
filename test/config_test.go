@@ -11,6 +11,7 @@ import (
 const (
 	generationVRAMEnv = "COMFY_MCP_GENERATION_MIN_FREE_VRAM_MIB"
 	reloadVRAMEnv     = "COMFY_MCP_RELOAD_MIN_FREE_VRAM_MIB"
+	gpuLockIDEnv      = "COMFY_MCP_GPU_LOCK_ID"
 )
 
 func TestGenerationVRAMSettings(test *testing.T) {
@@ -70,6 +71,18 @@ func TestInvalidGenerationVRAMSettings(test *testing.T) {
 	}
 }
 
+func TestGenerationGPULockID(test *testing.T) {
+	setGenerationEnvironment(test)
+	configured, err := config.GenerationFromEnv()
+	if err != nil || configured == nil || configured.GPULock == nil {
+		test.Fatalf("default generation lock unavailable: %v", err)
+	}
+	test.Setenv(gpuLockIDEnv, "../escape")
+	if _, err := config.GenerationFromEnv(); err == nil || !strings.Contains(err.Error(), gpuLockIDEnv) {
+		test.Errorf("invalid lock ID returned %v", err)
+	}
+}
+
 func setGenerationEnvironment(test *testing.T) {
 	test.Helper()
 	test.Setenv("COMFY_MCP_COMFY_URL", "http://127.0.0.1:8188")
@@ -77,7 +90,7 @@ func setGenerationEnvironment(test *testing.T) {
 	test.Setenv("COMFY_MCP_MODEL_ID", "model")
 	test.Setenv("COMFY_MCP_WORKFLOW", "workflow.json")
 	test.Setenv("COMFY_MCP_OUTPUT_DIR", test.TempDir())
-	for _, name := range []string{generationVRAMEnv, reloadVRAMEnv} {
+	for _, name := range []string{generationVRAMEnv, reloadVRAMEnv, gpuLockIDEnv} {
 		test.Setenv(name, "")
 		if err := os.Unsetenv(name); err != nil {
 			test.Fatal(err)

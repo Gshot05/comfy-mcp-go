@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"comfy-mcp/internal/gpu"
 )
 
 const defaultMinFreeVRAMMiB = 10240
@@ -19,6 +21,7 @@ type Generation struct {
 	OutputDir                string
 	GenerationMinFreeVRAMMiB uint64
 	ReloadMinFreeVRAMMiB     uint64
+	GPULock                  *gpu.Lock
 }
 
 func GenerationFromEnv() (*Generation, error) {
@@ -70,6 +73,18 @@ func GenerationFromEnv() (*Generation, error) {
 		return nil, fmt.Errorf("resolve output directory: %w", err)
 	}
 	generation.OutputDir = outputDir
+	lockID, present := os.LookupEnv("COMFY_MCP_GPU_LOCK_ID")
+	if !present {
+		lockID = gpu.DefaultLockID
+	}
+	lockDir, err := gpu.UserLockDir()
+	if err != nil {
+		return nil, err
+	}
+	generation.GPULock, err = gpu.NewLock(lockDir, lockID)
+	if err != nil {
+		return nil, fmt.Errorf("COMFY_MCP_GPU_LOCK_ID: %w", err)
+	}
 	return &generation, nil
 }
 

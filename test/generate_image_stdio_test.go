@@ -60,13 +60,8 @@ func TestPrepareWorkflowRejectsUnexpectedNode(test *testing.T) {
 func TestGenerateImageOverStdio(test *testing.T) {
 	ctx, cancel := context.WithTimeout(test.Context(), 60*time.Second)
 	defer cancel()
+	executable := buildStdioServer(test, ctx)
 	dir := test.TempDir()
-	executable := filepath.Join(dir, "comfy-mcp-go.exe")
-	build := exec.CommandContext(ctx, "go", "build", "-o", executable, ".")
-	build.Dir = ".."
-	if output, err := build.CombinedOutput(); err != nil {
-		test.Fatalf("build server: %v\n%s", err, output)
-	}
 
 	workflowPath := filepath.Join(dir, "workflow.json")
 	template := []byte("\xef\xbb\xbf" + testWorkflow)
@@ -120,22 +115,8 @@ func TestGenerateImageOverStdio(test *testing.T) {
 	}))
 	defer server.Close()
 
-	command := exec.CommandContext(ctx, executable)
-	command.Stderr = os.Stderr
-	command.Env = append(os.Environ(),
-		"COMFY_MCP_COMFY_URL="+server.URL,
-		"COMFY_MCP_LLAMA_URL="+server.URL,
-		"COMFY_MCP_MODEL_ID=qwen",
-		"COMFY_MCP_WORKFLOW="+workflowPath,
-		"COMFY_MCP_OUTPUT_DIR="+outputDir,
-		"COMFY_MCP_GENERATION_MIN_FREE_VRAM_MIB=5120",
-		"COMFY_MCP_RELOAD_MIN_FREE_VRAM_MIB=4096",
-	)
-	client := mcp.NewClient(&mcp.Implementation{Name: "stdio-test", Version: "0.1.0"}, nil)
-	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: command}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
-	if err != nil {
-		test.Fatal(err)
-	}
+	lockID, _ := testGPULockID(test)
+	session, _ := connectStdioServer(test, ctx, executable, server.URL, workflowPath, outputDir, lockID)
 	defer func() {
 		if err := session.Close(); err != nil {
 			test.Errorf("close stdio session: %v", err)
@@ -143,7 +124,7 @@ func TestGenerateImageOverStdio(test *testing.T) {
 	}()
 
 	initialize := session.InitializeResult()
-	if initialize.ProtocolVersion != "2025-11-25" || initialize.ServerInfo.Name != "comfy-mcp-go" || initialize.ServerInfo.Version != "0.1.1" {
+	if initialize.ProtocolVersion != "2025-11-25" || initialize.ServerInfo.Name != "comfy-mcp-go" || initialize.ServerInfo.Version != "0.1.2" {
 		test.Fatalf("unexpected handshake: %+v", initialize)
 	}
 	list, err := session.ListTools(ctx, nil)
@@ -238,4 +219,37 @@ func TestGenerateImageOverStdio(test *testing.T) {
 	if err != nil || !bytes.Equal(saved, template) {
 		test.Fatalf("workflow template was modified: %v", err)
 	}
+}
+
+func buildStdioServer(test *testing.T, ctx context.Context) string {
+	test.Helper()
+	executable := filepath.Join(test.TempDir(), "comfy-mcp-go.exe")
+	build := exec.CommandContext(ctx, "go", "build", "-o", executable, ".")
+	build.Dir = ".."
+	if output, err := build.CombinedOutput(); err != nil {
+		test.Fatalf("build server: %v\n%s", err, output)
+	}
+	return executable
+}
+
+func connectStdioServer(test *testing.T, ctx context.Context, executable, url, workflowPath, outputDir, lockID string) (*mcp.ClientSession, *exec.Cmd) {
+	test.Helper()
+	command := exec.CommandContext(ctx, executable)
+	command.Stderr = os.Stderr
+	command.Env = append(os.Environ(),
+		"COMFY_MCP_COMFY_URL="+url,
+		"COMFY_MCP_LLAMA_URL="+url,
+		"COMFY_MCP_MODEL_ID=qwen",
+		"COMFY_MCP_WORKFLOW="+workflowPath,
+		"COMFY_MCP_OUTPUT_DIR="+outputDir,
+		"COMFY_MCP_GENERATION_MIN_FREE_VRAM_MIB=5120",
+		"COMFY_MCP_RELOAD_MIN_FREE_VRAM_MIB=4096",
+		"COMFY_MCP_GPU_LOCK_ID="+lockID,
+	)
+	client := mcp.NewClient(&mcp.Implementation{Name: "stdio-test", Version: "0.1.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: command}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+	if err != nil {
+		test.Fatal(err)
+	}
+	return session, command
 }

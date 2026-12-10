@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"comfy-mcp/internal/comfy"
+	"comfy-mcp/internal/gpu"
 	"comfy-mcp/internal/llama"
 	"comfy-mcp/internal/orchestrator"
 )
@@ -166,14 +167,17 @@ func TestOrchestratorCycles(test *testing.T) {
 			if thresholds == (orchestrator.VRAMThresholds{}) {
 				thresholds = orchestrator.VRAMThresholds{GenerationMiB: 10240, ReloadMiB: 10240}
 			}
-			runner := orchestrator.New(comfy.NewClient(server.URL, nil), llama.NewClient(server.URL, nil), "qwen", thresholds)
+			lock, err := gpu.NewLock(test.TempDir(), gpu.DefaultLockID)
+			if err != nil {
+				test.Fatal(err)
+			}
+			runner := orchestrator.New(comfy.NewClient(server.URL, nil), llama.NewClient(server.URL, nil), "qwen", thresholds, lock)
 			request := orchestrator.Request{
 				Workflow:   json.RawMessage(`{"7":{"inputs":{}}}`),
 				ClientID:   "client-1",
 				OutputNode: "7",
 			}
 			var image comfy.Image
-			var err error
 			if sample.cancelRequest {
 				image, err = cancelOrchestratorRequest(test, runner, request, historySeen)
 				if !errors.Is(err, context.Canceled) {

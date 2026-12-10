@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"comfy-mcp/internal/comfy"
+	"comfy-mcp/internal/gpu"
 	"comfy-mcp/internal/llama"
 )
 
@@ -19,7 +20,7 @@ const (
 	pollInterval     = time.Second
 )
 
-var ErrBusy = errors.New("generator is busy")
+var ErrBusy = gpu.ErrBusy
 
 type Request struct {
 	Workflow   json.RawMessage
@@ -37,11 +38,12 @@ type Runner struct {
 	llama      *llama.Client
 	modelID    string
 	thresholds VRAMThresholds
+	gpuLock    *gpu.Lock
 	mu         sync.Mutex
 }
 
-func New(comfyClient *comfy.Client, llamaClient *llama.Client, modelID string, thresholds VRAMThresholds) *Runner {
-	return &Runner{comfy: comfyClient, llama: llamaClient, modelID: modelID, thresholds: thresholds}
+func New(comfyClient *comfy.Client, llamaClient *llama.Client, modelID string, thresholds VRAMThresholds, gpuLock *gpu.Lock) *Runner {
+	return &Runner{comfy: comfyClient, llama: llamaClient, modelID: modelID, thresholds: thresholds, gpuLock: gpuLock}
 }
 
 func (runner *Runner) Generate(ctx context.Context, request Request) (result comfy.Image, runErr error) {
@@ -57,6 +59,16 @@ func (runner *Runner) Generate(ctx context.Context, request Request) (result com
 	if len(workflow) == 0 || request.OutputNode == "" {
 		return comfy.Image{}, errors.New("workflow and output node are required")
 	}
+
+	releaseGPU, err := runner.gpuLock.TryAcquire()
+	if err != nil {
+		return comfy.Image{}, err
+	}
+	defer func() {
+		if err := releaseGPU(); err != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("release GPU lock: %w", err))
+		}
+	}()
 
 	workCtx, cancelWork := context.WithTimeout(ctx, operationTimeout)
 	defer cancelWork()

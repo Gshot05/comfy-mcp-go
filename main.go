@@ -14,7 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const version = "0.1.1"
+const version = "0.1.2"
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -38,6 +38,7 @@ func main() {
 				GenerationMiB: generation.GenerationMinFreeVRAMMiB,
 				ReloadMiB:     generation.ReloadMinFreeVRAMMiB,
 			},
+			generation.GPULock,
 		)
 		tools.RegisterGenerateImage(server, runner, generation.WorkflowPath, generation.OutputDir)
 	}
