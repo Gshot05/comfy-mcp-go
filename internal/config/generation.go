@@ -5,19 +5,35 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
+const defaultMinFreeVRAMMiB = 10240
+
 type Generation struct {
-	ComfyURL     string
-	LlamaURL     string
-	ModelID      string
-	WorkflowPath string
-	OutputDir    string
+	ComfyURL                 string
+	LlamaURL                 string
+	ModelID                  string
+	WorkflowPath             string
+	OutputDir                string
+	GenerationMinFreeVRAMMiB uint64
+	ReloadMinFreeVRAMMiB     uint64
 }
 
 func GenerationFromEnv() (*Generation, error) {
-	var generation Generation
+	generationMin, err := minFreeVRAMFromEnv("COMFY_MCP_GENERATION_MIN_FREE_VRAM_MIB")
+	if err != nil {
+		return nil, err
+	}
+	reloadMin, err := minFreeVRAMFromEnv("COMFY_MCP_RELOAD_MIN_FREE_VRAM_MIB")
+	if err != nil {
+		return nil, err
+	}
+	generation := Generation{
+		GenerationMinFreeVRAMMiB: generationMin,
+		ReloadMinFreeVRAMMiB:     reloadMin,
+	}
 	settings := []struct {
 		name  string
 		value *string
@@ -55,4 +71,16 @@ func GenerationFromEnv() (*Generation, error) {
 	}
 	generation.OutputDir = outputDir
 	return &generation, nil
+}
+
+func minFreeVRAMFromEnv(name string) (uint64, error) {
+	value, ok := os.LookupEnv(name)
+	if !ok {
+		return defaultMinFreeVRAMMiB, nil
+	}
+	minimum, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+	if err != nil || minimum == 0 {
+		return 0, fmt.Errorf("%s must be a positive integer in MiB", name)
+	}
+	return minimum, nil
 }

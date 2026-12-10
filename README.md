@@ -11,7 +11,7 @@ $env:GOTOOLCHAIN = 'go1.26.12'
 go build -o comfy-mcp-go.exe .
 ```
 
-Configure your MCP client to launch the executable as a local stdio server. With the generation settings unset, the `health` tool returns `{"status":"ok","version":"0.1.0"}`.
+Configure your MCP client to launch the executable as a local stdio server. With the generation settings unset, the `health` tool returns `{"status":"ok","version":"0.1.1"}`.
 
 ## Set Up Image Generation
 
@@ -19,7 +19,7 @@ Configure your MCP client to launch the executable as a local stdio server. With
 - Prepare a ComfyUI workflow exported in API format. It must contain nodes `7` (`SaveImage`), `10` and `11` (`CLIPTextEncode` for the positive and negative prompts), `12` (`KSampler`), and `13` (`EmptyLatentImage`). Supply your own workflow and models.
 - Use the exact model ID from the router's `GET /models` response and the actual `output` directory of your ComfyUI installation.
 
-Set all five environment variables to enable `generate_image`:
+Set the first five environment variables to enable `generate_image`. The two VRAM settings are optional:
 
 | Variable | Purpose |
 | --- | --- |
@@ -28,12 +28,16 @@ Set all five environment variables to enable `generate_image`:
 | `COMFY_MCP_MODEL_ID` | ID of the model the server can temporarily unload. |
 | `COMFY_MCP_WORKFLOW` | Path to the API-format workflow JSON file. |
 | `COMFY_MCP_OUTPUT_DIR` | Directory where ComfyUI saves the generated images. |
+| `COMFY_MCP_GENERATION_MIN_FREE_VRAM_MIB` | Minimum free VRAM in MiB before submitting a ComfyUI prompt. Defaults to `10240`. |
+| `COMFY_MCP_RELOAD_MIN_FREE_VRAM_MIB` | Minimum free VRAM in MiB before reloading the llama.cpp model. Defaults to `10240`. |
 
-The server checks that the ComfyUI queue is idle and waits for at least 10 GiB of free VRAM on the first device. If the llama.cpp model was loaded, the server unloads it before generation and attempts to reload it afterward, including after errors or cancellation. Recovery has its own timeout. The server accepts one generation at a time per process. When testing multiple MCP servers on the same GPU, run their generations one at a time.
+Set both thresholds as positive integers in MiB, based on measurements for your workflow and model. Before unloading the model, the server compares the applicable thresholds with the total VRAM reported for the first ComfyUI device. If a threshold exceeds that capacity, the tool returns an error immediately. The reload threshold applies when the model starts loaded and must be restored.
+
+The server checks that the ComfyUI queue is idle and waits for the generation threshold before submitting a prompt. It attempts to restore a previously loaded model after generation, including after errors or cancellation. Generation and recovery each have their own five-minute timeout. The server accepts one generation at a time per process. When testing multiple MCP servers on the same GPU, run their generations one at a time.
 
 ## Connect to OpenCode 2
 
-Add `comfy-go` under `mcp.servers` in your project configuration. Replace the example paths and model ID with your own.
+Add `comfy-go` under `mcp.servers` in your project configuration. Replace the paths and model ID with your own. The example thresholds are illustrative. Use values measured for your machine and workflow.
 
 ```json
 {
@@ -50,7 +54,9 @@ Add `comfy-go` under `mcp.servers` in your project configuration. Replace the ex
           "COMFY_MCP_LLAMA_URL": "http://127.0.0.1:8080",
           "COMFY_MCP_MODEL_ID": "your-local-model-id",
           "COMFY_MCP_WORKFLOW": "C:/path/to/workflow-api.json",
-          "COMFY_MCP_OUTPUT_DIR": "C:/path/to/ComfyUI/output"
+          "COMFY_MCP_OUTPUT_DIR": "C:/path/to/ComfyUI/output",
+          "COMFY_MCP_GENERATION_MIN_FREE_VRAM_MIB": "5120",
+          "COMFY_MCP_RELOAD_MIN_FREE_VRAM_MIB": "4096"
         }
       }
     }

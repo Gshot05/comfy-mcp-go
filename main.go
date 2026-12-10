@@ -14,7 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const version = "0.1.0"
+const version = "0.1.1"
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -30,7 +30,15 @@ func main() {
 		os.Exit(1)
 	}
 	if generation != nil {
-		runner := orchestrator.New(comfy.NewClient(generation.ComfyURL, nil), llama.NewClient(generation.LlamaURL, nil), generation.ModelID)
+		runner := orchestrator.New(
+			comfy.NewClient(generation.ComfyURL, nil),
+			llama.NewClient(generation.LlamaURL, nil),
+			generation.ModelID,
+			orchestrator.VRAMThresholds{
+				GenerationMiB: generation.GenerationMinFreeVRAMMiB,
+				ReloadMiB:     generation.ReloadMinFreeVRAMMiB,
+			},
+		)
 		tools.RegisterGenerateImage(server, runner, generation.WorkflowPath, generation.OutputDir)
 	}
 

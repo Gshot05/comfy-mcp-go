@@ -33,23 +33,35 @@ type Image struct {
 	Subfolder string `json:"subfolder"`
 }
 
+type VRAMStats struct {
+	FreeBytes  uint64
+	TotalBytes *uint64
+}
+
 func NewClient(baseURL string, httpClient *http.Client) *Client {
 	return &Client{api: httpjson.NewClient(baseURL, httpClient)}
 }
 
 func (client *Client) VRAMFree(ctx context.Context) (uint64, error) {
+	stats, err := client.DeviceVRAM(ctx)
+	return stats.FreeBytes, err
+}
+
+func (client *Client) DeviceVRAM(ctx context.Context) (VRAMStats, error) {
 	var response struct {
 		Devices []struct {
-			VRAMFree *uint64 `json:"vram_free"`
+			VRAMFree  *uint64 `json:"vram_free"`
+			VRAMTotal *uint64 `json:"vram_total"`
 		} `json:"devices"`
 	}
 	if err := client.api.Do(ctx, http.MethodGet, "/system_stats", nil, &response); err != nil {
-		return 0, err
+		return VRAMStats{}, err
 	}
 	if len(response.Devices) == 0 || response.Devices[0].VRAMFree == nil {
-		return 0, errors.New("GET /system_stats: missing vram_free for the first device")
+		return VRAMStats{}, errors.New("GET /system_stats: missing vram_free for the first device")
 	}
-	return *response.Devices[0].VRAMFree, nil
+	firstDevice := response.Devices[0]
+	return VRAMStats{FreeBytes: *firstDevice.VRAMFree, TotalBytes: firstDevice.VRAMTotal}, nil
 }
 
 func (client *Client) QueueIdle(ctx context.Context) (bool, error) {

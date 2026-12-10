@@ -24,11 +24,16 @@ func TestOrchestratorCycles(test *testing.T) {
 	const complete = `{"job":{"status":{"status_str":"success","completed":true},"outputs":{"7":{"images":[{"filename":"image.png","subfolder":"generated"}]}}}}`
 	const failed = `{"job":{"status":{"status_str":"error","completed":false}}}`
 	fullCycle := []string{
-		"GET /queue", "GET /models", "POST /models/unload", "GET /models",
+		"GET /queue", "GET /models", "GET /system_stats", "POST /models/unload", "GET /models",
 		"GET /system_stats", "POST /prompt", "GET /history/job",
 		"GET /queue", "POST /free", "GET /models", "GET /system_stats",
 		"POST /models/load", "GET /models",
 	}
+	unloadedCycle := []string{
+		"GET /queue", "GET /models", "GET /system_stats", "GET /system_stats",
+		"POST /prompt", "GET /history/job", "GET /queue", "POST /free",
+	}
+	preflight := []string{"GET /queue", "GET /models", "GET /system_stats"}
 
 	for _, sample := range []struct {
 		name          string
@@ -39,6 +44,9 @@ func TestOrchestratorCycles(test *testing.T) {
 		history       string
 		wantError     string
 		wantCalls     []string
+		thresholds    orchestrator.VRAMThresholds
+		totalMiB      uint64
+		freeMiB       []uint64
 	}{
 		{name: "success", startLoaded: true, history: complete, wantCalls: fullCycle},
 		{name: "generation failed", startLoaded: true, history: failed, wantError: "image generation failed", wantCalls: fullCycle},
@@ -46,11 +54,48 @@ func TestOrchestratorCycles(test *testing.T) {
 		{name: "free failed", startLoaded: true, failFree: true, history: complete, wantError: "free ComfyUI VRAM", wantCalls: fullCycle},
 		{
 			name: "unload failed after changing state", startLoaded: true, failUnload: true, wantError: "unload model",
-			wantCalls: []string{"GET /queue", "GET /models", "POST /models/unload", "GET /queue", "GET /models", "GET /system_stats", "POST /models/load", "GET /models"},
+			wantCalls: []string{"GET /queue", "GET /models", "GET /system_stats", "POST /models/unload", "GET /queue", "GET /models", "GET /system_stats", "POST /models/load", "GET /models"},
 		},
 		{
 			name: "model initially unloaded", history: complete,
-			wantCalls: []string{"GET /queue", "GET /models", "GET /system_stats", "POST /prompt", "GET /history/job", "GET /queue", "POST /free"},
+			wantCalls: unloadedCycle,
+		},
+		{
+			name: "generation threshold higher than reload on 8 GiB", startLoaded: true, history: complete,
+			thresholds: orchestrator.VRAMThresholds{GenerationMiB: 6144, ReloadMiB: 4096},
+			totalMiB:   8192,
+			freeMiB:    []uint64{1024, 4096, 6144, 4096},
+			wantCalls:  slices.Insert(slices.Clone(fullCycle), 5, "GET /system_stats"),
+		},
+		{
+			name: "reload threshold higher than generation on 8 GiB", startLoaded: true, history: complete,
+			thresholds: orchestrator.VRAMThresholds{GenerationMiB: 4096, ReloadMiB: 6144},
+			totalMiB:   8192,
+			freeMiB:    []uint64{1024, 4096, 4096, 6144},
+			wantCalls:  slices.Insert(slices.Clone(fullCycle), 11, "GET /system_stats"),
+		},
+		{
+			name: "generation threshold exceeds 8 GiB", startLoaded: true,
+			thresholds: orchestrator.VRAMThresholds{GenerationMiB: 10240, ReloadMiB: 4096},
+			totalMiB:   8192,
+			freeMiB:    []uint64{1024},
+			wantError:  "generation requires 10240 MiB of free VRAM, but the first ComfyUI device has 8192 MiB total",
+			wantCalls:  preflight,
+		},
+		{
+			name: "reload threshold exceeds 8 GiB", startLoaded: true,
+			thresholds: orchestrator.VRAMThresholds{GenerationMiB: 4096, ReloadMiB: 10240},
+			totalMiB:   8192,
+			freeMiB:    []uint64{1024},
+			wantError:  "model reload requires 10240 MiB of free VRAM, but the first ComfyUI device has 8192 MiB total",
+			wantCalls:  preflight,
+		},
+		{
+			name: "unloaded model does not need the reload threshold", history: complete,
+			thresholds: orchestrator.VRAMThresholds{GenerationMiB: 4096, ReloadMiB: 10240},
+			totalMiB:   8192,
+			freeMiB:    []uint64{4096, 4096},
+			wantCalls:  unloadedCycle,
 		},
 	} {
 		test.Run(sample.name, func(test *testing.T) {
@@ -58,6 +103,7 @@ func TestOrchestratorCycles(test *testing.T) {
 			loaded.Store(sample.startLoaded)
 			var calls []string
 			var callsMu sync.Mutex
+			var statsCalls atomic.Int32
 			historySeen := make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				route := request.Method + " " + request.URL.Path
@@ -82,7 +128,16 @@ func TestOrchestratorCycles(test *testing.T) {
 					}
 					writer.WriteHeader(http.StatusNoContent)
 				case "GET /system_stats":
-					io.WriteString(writer, `{"devices":[{"vram_free":10737418240}]}`)
+					if len(sample.freeMiB) == 0 {
+						io.WriteString(writer, `{"devices":[{"vram_free":10737418240}]}`)
+						return
+					}
+					index := int(statsCalls.Add(1) - 1)
+					if index >= len(sample.freeMiB) {
+						http.Error(writer, "unexpected VRAM poll", http.StatusBadRequest)
+						return
+					}
+					fmt.Fprintf(writer, `{"devices":[{"vram_free":%d,"vram_total":%d}]}`, sample.freeMiB[index]<<20, sample.totalMiB<<20)
 				case "POST /prompt":
 					io.WriteString(writer, `{"prompt_id":"job"}`)
 				case "GET /history/job":
@@ -107,7 +162,11 @@ func TestOrchestratorCycles(test *testing.T) {
 			}))
 			test.Cleanup(server.Close)
 
-			runner := orchestrator.New(comfy.NewClient(server.URL, nil), llama.NewClient(server.URL, nil), "qwen")
+			thresholds := sample.thresholds
+			if thresholds == (orchestrator.VRAMThresholds{}) {
+				thresholds = orchestrator.VRAMThresholds{GenerationMiB: 10240, ReloadMiB: 10240}
+			}
+			runner := orchestrator.New(comfy.NewClient(server.URL, nil), llama.NewClient(server.URL, nil), "qwen", thresholds)
 			request := orchestrator.Request{
 				Workflow:   json.RawMessage(`{"7":{"inputs":{}}}`),
 				ClientID:   "client-1",

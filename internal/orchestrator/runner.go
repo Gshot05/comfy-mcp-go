@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	minFreeVRAM      = 10 << 30
+	bytesPerMiB      = 1 << 20
 	operationTimeout = 5 * time.Minute
 	recoveryTimeout  = 5 * time.Minute
 	pollInterval     = time.Second
@@ -27,15 +27,21 @@ type Request struct {
 	OutputNode string
 }
 
-type Runner struct {
-	comfy   *comfy.Client
-	llama   *llama.Client
-	modelID string
-	mu      sync.Mutex
+type VRAMThresholds struct {
+	GenerationMiB uint64
+	ReloadMiB     uint64
 }
 
-func New(comfyClient *comfy.Client, llamaClient *llama.Client, modelID string) *Runner {
-	return &Runner{comfy: comfyClient, llama: llamaClient, modelID: modelID}
+type Runner struct {
+	comfy      *comfy.Client
+	llama      *llama.Client
+	modelID    string
+	thresholds VRAMThresholds
+	mu         sync.Mutex
+}
+
+func New(comfyClient *comfy.Client, llamaClient *llama.Client, modelID string, thresholds VRAMThresholds) *Runner {
+	return &Runner{comfy: comfyClient, llama: llamaClient, modelID: modelID, thresholds: thresholds}
 }
 
 func (runner *Runner) Generate(ctx context.Context, request Request) (result comfy.Image, runErr error) {
@@ -72,6 +78,9 @@ func (runner *Runner) Generate(ctx context.Context, request Request) (result com
 	}
 
 	restoreModel := status == "loaded"
+	if err := runner.checkVRAMCapacity(workCtx, restoreModel); err != nil {
+		return comfy.Image{}, err
+	}
 	promptAttempted := false
 	defer func() {
 		if !promptAttempted && !restoreModel {
@@ -92,7 +101,7 @@ func (runner *Runner) Generate(ctx context.Context, request Request) (result com
 			return comfy.Image{}, fmt.Errorf("wait for model unload: %w", err)
 		}
 	}
-	if err := runner.waitForVRAM(workCtx); err != nil {
+	if err := runner.waitForVRAM(workCtx, runner.thresholds.GenerationMiB); err != nil {
 		return comfy.Image{}, fmt.Errorf("wait for free VRAM: %w", err)
 	}
 
@@ -126,6 +135,24 @@ func (runner *Runner) Generate(ctx context.Context, request Request) (result com
 	return image, nil
 }
 
+func (runner *Runner) checkVRAMCapacity(ctx context.Context, restoreModel bool) error {
+	stats, err := runner.comfy.DeviceVRAM(ctx)
+	if err != nil {
+		return fmt.Errorf("check device VRAM capacity: %w", err)
+	}
+	if stats.TotalBytes == nil {
+		return nil
+	}
+	totalMiB := *stats.TotalBytes / bytesPerMiB
+	if runner.thresholds.GenerationMiB > totalMiB {
+		return fmt.Errorf("generation requires %d MiB of free VRAM, but the first ComfyUI device has %d MiB total", runner.thresholds.GenerationMiB, totalMiB)
+	}
+	if restoreModel && runner.thresholds.ReloadMiB > totalMiB {
+		return fmt.Errorf("model reload requires %d MiB of free VRAM, but the first ComfyUI device has %d MiB total", runner.thresholds.ReloadMiB, totalMiB)
+	}
+	return nil
+}
+
 func (runner *Runner) cleanup(ctx context.Context, promptAttempted, restoreModel bool) error {
 	if err := wait(ctx, func() (bool, error) { return runner.comfy.QueueIdle(ctx) }); err != nil {
 		return fmt.Errorf("wait for idle queue: %w", err)
@@ -155,7 +182,7 @@ func (runner *Runner) restoreModel(ctx context.Context) error {
 	if status == "loaded" {
 		return nil
 	}
-	if err := runner.waitForVRAM(ctx); err != nil {
+	if err := runner.waitForVRAM(ctx, runner.thresholds.ReloadMiB); err != nil {
 		return fmt.Errorf("wait for VRAM to reload model: %w", err)
 	}
 	if err := runner.llama.LoadModel(ctx, runner.modelID); err != nil {
@@ -174,10 +201,10 @@ func (runner *Runner) waitForModel(ctx context.Context, want string) error {
 	})
 }
 
-func (runner *Runner) waitForVRAM(ctx context.Context) error {
+func (runner *Runner) waitForVRAM(ctx context.Context, minimumMiB uint64) error {
 	return wait(ctx, func() (bool, error) {
 		free, err := runner.comfy.VRAMFree(ctx)
-		return free >= minFreeVRAM, err
+		return free/bytesPerMiB >= minimumMiB, err
 	})
 }
 

@@ -93,7 +93,7 @@ func TestGenerateImageOverStdio(test *testing.T) {
 			loaded.Store(false)
 			writer.WriteHeader(http.StatusNoContent)
 		case "GET /system_stats":
-			io.WriteString(writer, `{"devices":[{"vram_free":10737418240}]}`)
+			io.WriteString(writer, `{"devices":[{"vram_free":6442450944,"vram_total":8589934592}]}`)
 		case "POST /prompt":
 			var payload postedPrompt
 			if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
@@ -128,6 +128,8 @@ func TestGenerateImageOverStdio(test *testing.T) {
 		"COMFY_MCP_MODEL_ID=qwen",
 		"COMFY_MCP_WORKFLOW="+workflowPath,
 		"COMFY_MCP_OUTPUT_DIR="+outputDir,
+		"COMFY_MCP_GENERATION_MIN_FREE_VRAM_MIB=5120",
+		"COMFY_MCP_RELOAD_MIN_FREE_VRAM_MIB=4096",
 	)
 	client := mcp.NewClient(&mcp.Implementation{Name: "stdio-test", Version: "0.1.0"}, nil)
 	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: command}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
@@ -141,7 +143,7 @@ func TestGenerateImageOverStdio(test *testing.T) {
 	}()
 
 	initialize := session.InitializeResult()
-	if initialize.ProtocolVersion != "2025-11-25" || initialize.ServerInfo.Name != "comfy-mcp-go" || initialize.ServerInfo.Version != "0.1.0" {
+	if initialize.ProtocolVersion != "2025-11-25" || initialize.ServerInfo.Name != "comfy-mcp-go" || initialize.ServerInfo.Version != "0.1.1" {
 		test.Fatalf("unexpected handshake: %+v", initialize)
 	}
 	list, err := session.ListTools(ctx, nil)
