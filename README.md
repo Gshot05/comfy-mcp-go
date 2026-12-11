@@ -2,7 +2,9 @@
 
 A local Go MCP server for ComfyUI image generation in OpenCode. It frees VRAM for generation and reloads the llama.cpp model afterward. The server also works with other MCP clients that support stdio.
 
-[Releases](https://github.com/Gshot05/comfy-mcp-go/releases) provide binaries for Windows x64 and macOS Apple Silicon, along with `SHA256SUMS.txt`. macOS ARM64 is cross-compiled on Windows. Native execution on a Mac has not been verified. See the [changelog](CHANGELOG.md) for release details.
+[Releases](https://github.com/Gshot05/comfy-mcp-go/releases) provide binaries for Windows x64 and macOS Apple Silicon, along with `SHA256SUMS.txt`.
+
+A native macOS ARM64 build from the `v0.1.2` source passed testing on Apple Silicon with HTTP stubs. The downloadable macOS binary was cross-compiled on Windows. The native validation did not cover that downloaded binary, real image generation, or physical GPU resource management. See the [macOS validation record](CHANGELOG.md#macos-validation).
 
 ## Quick Start
 
